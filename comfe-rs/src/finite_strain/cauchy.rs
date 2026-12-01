@@ -1,6 +1,5 @@
 //! Evaluation of a [`Plasticity`] model in Cauchy stress inside a return mapping that is
 //! formulated in Kirchhoff stress.
-use nalgebra::SMatrix;
 use nalgebra::SVector;
 
 use crate::plasticity::{Plasticity, PlasticityState};
@@ -49,7 +48,7 @@ impl<
         &self,
         sigma: &SVector<f64, 6>,
         kappa: &SVector<f64, 1>,
-        state: &mut PlasticityState<6, N_PARAMETERS, PARAMETERS, 1>,
+        state: &mut PlasticityState<6, 1>,
     ) {
         let j = self.volume_ratio;
         self.inner.set_model_state(&(sigma / j), kappa, state);
@@ -63,20 +62,13 @@ impl<
             .calculate_f_only(&(sigma / self.volume_ratio), kappa)
     }
 
-    fn elastic_tangent(&self) -> &SMatrix<f64, 6, 6> {
-        self.inner.elastic_tangent()
-    }
-
-    fn elastic_tangent_inv(&self) -> &SMatrix<f64, 6, 6> {
-        self.inner.elastic_tangent_inv()
-    }
-
     fn characteristic_stress(&self, sigma_tr: &SVector<f64, 6>) -> f64 {
         self.inner
             .characteristic_stress(&(sigma_tr / self.volume_ratio))
     }
 
-    fn is_admissible(&self, kappa: &SVector<f64, 1>) -> bool {
-        self.inner.is_admissible(kappa)
+    fn is_admissible(&self, sigma: &SVector<f64, 6>, kappa: &SVector<f64, 1>) -> bool {
+        self.inner
+            .is_admissible(&(sigma / self.volume_ratio), kappa)
     }
 }

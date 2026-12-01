@@ -54,7 +54,9 @@ use crate::finite_strain::tensor::{
     sym, sym_eigen,
 };
 use crate::interfaces::{ArrayEquivalent, FiniteStrainConstitutiveModelFn, QDim, StaticMap};
-use crate::linear_elasticity::{LinearElasticityHistory, LinearElasticityParameters};
+use crate::linear_elasticity::{
+    IsotropicElasticParameters, LinearElasticityHistory, LinearElasticityParameters,
+};
 use crate::mandel::{isotropic_elastic_tangent, mandel_to_sym_matrix, sym_matrix_to_mandel};
 use crate::finite_strain::cauchy::CauchyScaled;
 use crate::plasticity::{NewtonSolverStrain, Plasticity, PlasticityState, stress_based_jacobian};
@@ -276,26 +278,27 @@ fn hencky_plastic_update<
     MODEL: Plasticity<6, N_PARAMETERS, PARAMETERS, 1>,
 >(
     model: &MODEL,
+    elastic_tangent: &SMatrix<f64, 6, 6>,
     depends_on_volume_ratio: bool,
     kinematics: &HenckyKinematics,
     history: &mut HenckyPlasticityHistory,
     tau: &mut [f64; 6],
     tangent: Option<&mut [[f64; 6]; 6]>,
 ) -> Result<(), String> {
-    let tau_tr = model.elastic_tangent() * sym_matrix_to_mandel(&kinematics.eps_tr);
+    let tau_tr = elastic_tangent * sym_matrix_to_mandel(&kinematics.eps_tr);
     let alpha_0 = SVector::<f64, 1>::from_element(history.alpha);
 
     if model.calculate_f_only(&tau_tr, &alpha_0) <= 0.0 {
         // elastic: C_p^{-1} and alpha do not change, tau does not depend on J explicitly
         *tau = tau_tr.data.0[0];
         if let Some(tangent) = tangent {
-            write_row_major(&kinematics.elastic_kirchhoff_tangent(model.elastic_tangent()), tangent);
+            write_row_major(&kinematics.elastic_kirchhoff_tangent(elastic_tangent), tangent);
         }
         return Ok(());
     }
 
     let solver = NewtonSolverStrain::<8, 6, N_PARAMETERS, PARAMETERS, 1, MODEL>::new(
-        model, 1e-12, 1e-12, 50,
+        model, elastic_tangent, 1e-12, 1e-12, 100,
     );
     let mut state = PlasticityState::zeros();
     let result = solver.solve(&tau_tr, &alpha_0, &mut state).map_err(|err| {
@@ -310,12 +313,12 @@ fn hencky_plastic_update<
         // inverse of the Jacobian of the residual (r_tau, r_f, r_alpha) with respect to
         // (tau, del_lambda, alpha) at the converged state
         let mut dres = SMatrix::<f64, 8, 8>::zeros();
-        stress_based_jacobian(model.elastic_tangent(), &state, &mut dres, result.del_lambda);
+        stress_based_jacobian(elastic_tangent, &state, &mut dres, result.del_lambda);
         let inverse = dres
             .try_inverse()
             .ok_or_else(|| "algorithmic tangent is singular".to_string())?;
         let dtau_deps_tr: SMatrix<f64, 6, 6> =
-            inverse.fixed_view::<6, 6>(0, 0) * model.elastic_tangent();
+            inverse.fixed_view::<6, 6>(0, 0) * elastic_tangent;
         let mut a = kinematics.kirchhoff_tangent(&dtau_deps_tr);
         if depends_on_volume_ratio {
             // The residual depends on J through sigma = tau/J. With the derivatives of the
@@ -324,7 +327,7 @@ fn hencky_plastic_update<
             // Since dJ = J tr(d), this adds J dtau/dJ ⊗ I to the tangent.
             let mut rhs = SVector::<f64, 8>::zeros();
             rhs.fixed_rows_mut::<6>(0).copy_from(
-                &(result.del_lambda * model.elastic_tangent() * state.dg_dsigma * result.sigma),
+                &(result.del_lambda * elastic_tangent * state.dg_dsigma * result.sigma),
             );
             rhs[6] = (state.df_dsigma * result.sigma)[0];
             rhs[7] = -result.del_lambda * (state.dk_dsigma * result.sigma)[0];
@@ -352,6 +355,8 @@ impl<
     const CAUCHY_YIELD: bool,
 > FiniteStrainConstitutiveModelFn<2, 7, N_PARAMETERS, PARAMETERS>
     for HenckyPlasticity3D<N_PARAMETERS, PARAMETERS, MODEL, CAUCHY_YIELD>
+where
+    MODEL::Parameters: IsotropicElasticParameters,
 {
     type History = HenckyPlasticityHistory;
     type Parameters = MODEL::Parameters;
@@ -366,14 +371,16 @@ impl<
         parameters: &[f64; PARAMETERS],
     ) -> Result<(), String> {
         let history = HenckyPlasticityHistory::from_array_mut(history);
-        let model = MODEL::new(Self::Parameters::from_array(parameters));
+        let parameters = Self::Parameters::from_array(parameters);
+        let elastic_tangent = parameters.elastic_tangent::<6>();
+        let model = MODEL::new(parameters);
         let kinematics =
             HenckyKinematics::new(f, &mandel_to_sym_matrix(&history.cp_inv), tangent.is_some())?;
         if CAUCHY_YIELD {
             let model = CauchyScaled::with_volume_ratio(model, kinematics.det_f);
-            hencky_plastic_update(&model, true, &kinematics, history, tau, tangent)
+            hencky_plastic_update(&model, &elastic_tangent, true, &kinematics, history, tau, tangent)
         } else {
-            hencky_plastic_update(&model, false, &kinematics, history, tau, tangent)
+            hencky_plastic_update(&model, &elastic_tangent, false, &kinematics, history, tau, tangent)
         }
     }
 
