@@ -21,6 +21,8 @@ plugins:
   - mkdocs-jupyter:
       execute: true
       include_source: True
+      # only notebooks; Python files in docs/ (e.g. figure scripts) are not pages
+      include: ["*.ipynb"]
   #- gen-files:
   #    scripts:
   #      - scripts/gen_ref_pages.py
@@ -67,6 +69,9 @@ nav:
     - custom_models/rust_elasticity.md
     - custom_models/cpp_elasticity.md
     - custom_models/umat_elasticity.md
+  - Large Strains:
+    - large_strain/theory.md
+    - large_strain/stress_rates.ipynb
   - API: API
 
 
